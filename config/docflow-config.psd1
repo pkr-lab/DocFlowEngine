@@ -58,10 +58,16 @@
     }
 
     reviewMarker = @{
-        enabled              = $true
-        pattern              = '_k-[A-Za-z0-9]+$'
-        korrigiertFolderName = 'Korrigiert'
-        kuerzelRoutesFile    = '{shared}/kuerzel-routes.txt'
+        enabled                 = $true
+        pattern                 = '_k-[A-Za-z0-9]+$'
+        korrigiertFolderName    = 'Korrigiert'
+        kuerzelRoutesFile       = '{shared}/kuerzel-routes-v2.txt'
+        legacyKuerzelRoutesFile = '{shared}/kuerzel-routes.txt'
+        kuerzelRoutesBase       = '{jahrgang}'
+    }
+
+    autoUpdate = @{
+        source = '{jahrgang}/FI25/Peter_Kretzer/DocFlowEngine'
     }
 
     unknownKuerzelHint = @{
@@ -77,6 +83,7 @@
 
     lockFile           = '{shared}/.docflow-lock'
     lockTimeoutMinutes = 15
+    lockVerifySeconds  = 30
 
     log = @{
         level = 'Info'

@@ -68,3 +68,54 @@ function Remove-DocFlowExpiredState {
 
     return $removedCount
 }
+
+function Merge-DocFlowStateFromDisk {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [hashtable]$State,
+        [Parameter(Mandatory)] [string]$StatePath
+    )
+
+    if (-not (Test-Path -LiteralPath $StatePath)) {
+        return 0
+    }
+
+    $diskState = Import-DocFlowState -StatePath $StatePath
+    $merged = 0
+
+    foreach ($sectionName in @('processed', 'reviewedFiles')) {
+        if (-not $diskState.ContainsKey($sectionName)) {
+            continue
+        }
+
+        if (-not $State.ContainsKey($sectionName)) {
+            $State[$sectionName] = @{}
+        }
+
+        $section = $State[$sectionName]
+        $diskSection = $diskState[$sectionName]
+        foreach ($key in @($diskSection.Keys)) {
+            $diskEntry = $diskSection[$key]
+            if (-not $section.ContainsKey($key)) {
+                $section[$key] = $diskEntry
+                $merged++
+                continue
+            }
+
+            $memoryDate = [datetime]::MinValue
+            $diskDate = [datetime]::MinValue
+            [void][datetime]::TryParse([string]$section[$key].processedAt, [ref]$memoryDate)
+            [void][datetime]::TryParse([string]$diskEntry.processedAt, [ref]$diskDate)
+            if ($diskDate -gt $memoryDate) {
+                $section[$key] = $diskEntry
+                $merged++
+            }
+        }
+    }
+
+    if ($merged -gt 0) {
+        Write-Log -Level Info -Message "$merged Zustands-Eintrag/Einträge einer anderen Instanz aus '$StatePath' übernommen."
+    }
+
+    return $merged
+}

@@ -17,3 +17,5 @@ docflow.log
 *.pssc
 TestResults*.xml
 dist/
+
+update-manifest.json

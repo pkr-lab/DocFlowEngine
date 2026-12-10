@@ -56,10 +56,25 @@ function Get-DocFlowFolderInitials {
     return $initialsByFolder
 }
 
+function ConvertTo-DocFlowReportPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$FullPath,
+        [string]$BasePath
+    )
+
+    if ($BasePath -and (Test-DocFlowPathUnderBase -BasePath $BasePath -FullPath $FullPath)) {
+        return Get-DocFlowRelativePath -BasePath $BasePath -FullPath $FullPath
+    }
+
+    return $FullPath
+}
+
 function Undo-DocFlowRename {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)] [string]$ReportPath
+        [Parameter(Mandatory)] [string]$ReportPath,
+        [string]$BasePath
     )
 
     if (-not (Test-Path -LiteralPath $ReportPath)) {
@@ -70,19 +85,21 @@ function Undo-DocFlowRename {
     [array]::Reverse($undoRows)
     $restored = 0
     foreach ($row in $undoRows) {
-        if (-not (Test-Path -LiteralPath $row.NeuerPfad)) {
-            Write-Warning "Nicht mehr vorhanden, übersprungen: '$($row.NeuerPfad)'"
+        $newPath = ConvertFrom-DocFlowStoredPath -StoredPath $row.NeuerPfad -BasePath $BasePath
+        $oldPath = ConvertFrom-DocFlowStoredPath -StoredPath $row.AlterPfad -BasePath $BasePath
+        if (-not (Test-Path -LiteralPath $newPath)) {
+            Write-Warning "Nicht mehr vorhanden, übersprungen: '$newPath'"
             continue
         }
-        if (Test-Path -LiteralPath $row.AlterPfad) {
-            Write-Warning "Alter Name ist bereits wieder belegt, übersprungen: '$($row.AlterPfad)'"
+        if (Test-Path -LiteralPath $oldPath) {
+            Write-Warning "Alter Name ist bereits wieder belegt, übersprungen: '$oldPath'"
             continue
         }
         try {
-            Rename-Item -LiteralPath $row.NeuerPfad -NewName (Split-Path -Path $row.AlterPfad -Leaf) -ErrorAction Stop
+            Rename-Item -LiteralPath $newPath -NewName (Split-Path -Path $oldPath -Leaf) -ErrorAction Stop
             $restored++
         } catch {
-            Write-Warning "Konnte '$($row.NeuerPfad)' nicht zurückbenennen: $($_.Exception.Message)"
+            Write-Warning "Konnte '$newPath' nicht zurückbenennen: $($_.Exception.Message)"
         }
     }
 
