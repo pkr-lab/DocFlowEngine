@@ -214,7 +214,8 @@ function Resolve-DocFlowAufgabenRoute {
         [string]$RegistryFilePath,
         [hashtable]$NamingConventionHint,
         [hashtable]$KuerzelRoutes,
-        [string]$KuerzelRoutesFilePath
+        [string]$KuerzelRoutesFilePath,
+        [string]$KuerzelRoutesBase
     )
 
     $route = [PSCustomObject]@{ TargetPath = $null; Rejected = $false }
@@ -228,7 +229,7 @@ function Resolve-DocFlowAufgabenRoute {
         if ($KuerzelRoutes) {
             $initials = Get-FileInitials -File $File -Rules $Rules
             if ($initials) {
-                Register-Kuerzel -Routes $KuerzelRoutes -RoutesFilePath $KuerzelRoutesFilePath -Kuerzel $initials -SourcePath $File.DirectoryName
+                Register-Kuerzel -Routes $KuerzelRoutes -RoutesFilePath $KuerzelRoutesFilePath -Kuerzel $initials -SourcePath $File.DirectoryName -BasePath $KuerzelRoutesBase
             }
         }
 
@@ -318,6 +319,7 @@ function New-DocFlowRunContextObject {
         [string]$RegistryFilePath = $null,
         [hashtable]$KuerzelRoutes = $null,
         [string]$KuerzelRoutesFilePath = $null,
+        [string]$KuerzelRoutesBase = $null,
         [array]$ExcludePaths = @()
     )
 
@@ -329,6 +331,7 @@ function New-DocFlowRunContextObject {
         RegistryFilePath = $RegistryFilePath
         KuerzelRoutes = $KuerzelRoutes
         KuerzelRoutesFilePath = $KuerzelRoutesFilePath
+        KuerzelRoutesBase = $KuerzelRoutesBase
         ExcludePaths = $ExcludePaths
     }
 }
@@ -364,10 +367,16 @@ function New-DocFlowRunContext {
     }
 
     $kuerzelRoutesFilePath = $null
+    $kuerzelRoutesBase = $null
     $kuerzelRoutes = @{}
     if ($Config.reviewMarker.kuerzelRoutesFile) {
+        $kuerzelRoutesBase = Resolve-DocFlowSingleDirectory -PathValue $Config.reviewMarker.kuerzelRoutesBase -Purpose 'Basisordner für Kürzel-Pfade (reviewMarker.kuerzelRoutesBase)'
         $kuerzelRoutesFilePath = Resolve-PathOrAbsolute -PathValue $Config.reviewMarker.kuerzelRoutesFile
-        $kuerzelRoutes = Get-KuerzelRoutes -Path $kuerzelRoutesFilePath
+        $kuerzelRoutes = Get-KuerzelRoutes -Path $kuerzelRoutesFilePath -BasePath $kuerzelRoutesBase
+        if ($Config.reviewMarker.legacyKuerzelRoutesFile) {
+            $legacyRoutesFilePath = Resolve-PathOrAbsolute -PathValue $Config.reviewMarker.legacyKuerzelRoutesFile
+            [void](Merge-DocFlowLegacyKuerzelRoutes -Routes $kuerzelRoutes -RoutesFilePath $kuerzelRoutesFilePath -LegacyRoutesFilePath $legacyRoutesFilePath -BasePath $kuerzelRoutesBase)
+        }
     }
 
     $excludePaths = @(@($Config.targets) | Where-Object { $_ } | ForEach-Object { $_.path })
@@ -375,7 +384,7 @@ function New-DocFlowRunContext {
         $excludePaths += $aufgabenRoot
     }
 
-    return New-DocFlowRunContextObject -State $state -StatePath $statePath -AufgabenRoot $aufgabenRoot -PraefixSuffixRegistry $praefixSuffixRegistry -RegistryFilePath $registryFilePath -KuerzelRoutes $kuerzelRoutes -KuerzelRoutesFilePath $kuerzelRoutesFilePath -ExcludePaths $excludePaths
+    return New-DocFlowRunContextObject -State $state -StatePath $statePath -AufgabenRoot $aufgabenRoot -PraefixSuffixRegistry $praefixSuffixRegistry -RegistryFilePath $registryFilePath -KuerzelRoutes $kuerzelRoutes -KuerzelRoutesFilePath $kuerzelRoutesFilePath -KuerzelRoutesBase $kuerzelRoutesBase -ExcludePaths $excludePaths
 }
 
 function Invoke-DocFlowCopyForward {
@@ -404,6 +413,7 @@ function Invoke-DocFlowCopyForward {
     $registryFilePath = $Context.RegistryFilePath
     $kuerzelRoutes = $Context.KuerzelRoutes
     $kuerzelRoutesFilePath = $Context.KuerzelRoutesFilePath
+    $kuerzelRoutesBase = $Context.KuerzelRoutesBase
     $excludePaths = @($Context.ExcludePaths)
 
     $hintSuffixes = @()
@@ -478,7 +488,7 @@ function Invoke-DocFlowCopyForward {
                 $routedToAufgaben = $false
 
                 if ($aufgabenRoot) {
-                    $route = Resolve-DocFlowAufgabenRoute -File $item -PraefixSuffix $praefixSuffix -AufgabenRoot $aufgabenRoot -Rules $rules -PraefixSuffixRegistry $praefixSuffixRegistry -RegistryFilePath $registryFilePath -NamingConventionHint $namingConventionHint -KuerzelRoutes $kuerzelRoutes -KuerzelRoutesFilePath $kuerzelRoutesFilePath
+                    $route = Resolve-DocFlowAufgabenRoute -File $item -PraefixSuffix $praefixSuffix -AufgabenRoot $aufgabenRoot -Rules $rules -PraefixSuffixRegistry $praefixSuffixRegistry -RegistryFilePath $registryFilePath -NamingConventionHint $namingConventionHint -KuerzelRoutes $kuerzelRoutes -KuerzelRoutesFilePath $kuerzelRoutesFilePath -KuerzelRoutesBase $kuerzelRoutesBase
                     if ($route.Rejected) {
                         continue
                     }
@@ -550,6 +560,7 @@ function Copy-NewFiles {
         [hashtable]$DuplicateHint = $null,
         [hashtable]$KuerzelRoutes = $null,
         [string]$KuerzelRoutesFilePath = $null,
+        [string]$KuerzelRoutesBase = $null,
         [string]$KorrigiertFolderName = $null,
         [string]$ReviewMarkerPattern = $Script:DefaultReviewMarkerPattern,
         [double]$MinFileAgeMinutes = 0,
@@ -569,7 +580,7 @@ function Copy-NewFiles {
         copyRetry = @{ count = $RetryCount; delaySeconds = $RetryDelaySeconds }
         reviewMarker = @{ korrigiertFolderName = $KorrigiertFolderName; pattern = $ReviewMarkerPattern }
     }
-    $context = New-DocFlowRunContextObject -State $State -AufgabenRoot $AufgabenRoot -PraefixSuffixRegistry $PraefixSuffixRegistry -RegistryFilePath $RegistryFilePath -KuerzelRoutes $KuerzelRoutes -KuerzelRoutesFilePath $KuerzelRoutesFilePath -ExcludePaths $ExcludePaths
+    $context = New-DocFlowRunContextObject -State $State -AufgabenRoot $AufgabenRoot -PraefixSuffixRegistry $PraefixSuffixRegistry -RegistryFilePath $RegistryFilePath -KuerzelRoutes $KuerzelRoutes -KuerzelRoutesFilePath $KuerzelRoutesFilePath -KuerzelRoutesBase $KuerzelRoutesBase -ExcludePaths $ExcludePaths
 
     Invoke-DocFlowCopyForward -Config $config -Context $context
 }

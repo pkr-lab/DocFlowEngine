@@ -1,16 +1,17 @@
 function Get-KuerzelRoutes {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)] [string]$Path
+        [Parameter(Mandatory)] [string]$Path,
+        [string]$BasePath
     )
 
     $routes = @{}
 
-    if (-not (Test-Path $Path)) {
+    if (-not (Test-Path -LiteralPath $Path)) {
         return $routes
     }
 
-    foreach ($line in Get-Content -Path $Path) {
+    foreach ($line in (Read-DocFlowTextLines -Path $Path)) {
         $trimmed = $line.Trim()
         if (-not $trimmed -or $trimmed.StartsWith('#')) {
             continue
@@ -24,7 +25,7 @@ function Get-KuerzelRoutes {
         $kuerzel = $trimmed.Substring(0, $separatorIndex).Trim().ToLowerInvariant()
         $studentPath = $trimmed.Substring($separatorIndex + 1).Trim()
         if ($kuerzel -and $studentPath) {
-            $routes[$kuerzel] = $studentPath
+            $routes[$kuerzel] = ConvertFrom-DocFlowStoredPath -StoredPath $studentPath -BasePath $BasePath
         }
     }
 
@@ -37,7 +38,8 @@ function Register-Kuerzel {
         [Parameter(Mandatory)] [hashtable]$Routes,
         [string]$RoutesFilePath,
         [Parameter(Mandatory)] [string]$Kuerzel,
-        [Parameter(Mandatory)] [string]$SourcePath
+        [Parameter(Mandatory)] [string]$SourcePath,
+        [string]$BasePath
     )
 
     $key = $Kuerzel.ToLowerInvariant()
@@ -52,8 +54,10 @@ function Register-Kuerzel {
         return
     }
 
+    $storedPath = ConvertTo-DocFlowStoredPath -FullPath $SourcePath -BasePath $BasePath
+
     if ($Script:DryRun) {
-        Write-Log -Level Info -Message "[DryRun] Kuerzel-Registry '$RoutesFilePath' würde aktualisiert: $Kuerzel=$SourcePath"
+        Write-Log -Level Info -Message "[DryRun] Kuerzel-Registry '$RoutesFilePath' würde aktualisiert: $key=$storedPath"
         return
     }
 
@@ -61,7 +65,46 @@ function Register-Kuerzel {
     if ($directory -and -not (Test-Path $directory)) {
         New-Item -ItemType Directory -Path $directory -Force | Out-Null
     }
-    Add-Content -Path $RoutesFilePath -Value "$key=$SourcePath"
+    $encoding = @{}
+    if ($BasePath) {
+        $encoding.Encoding = 'UTF8'
+    }
+    Add-Content -Path $RoutesFilePath -Value "$key=$storedPath" @encoding
+}
+
+function Merge-DocFlowLegacyKuerzelRoutes {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [hashtable]$Routes,
+        [string]$RoutesFilePath,
+        [string]$LegacyRoutesFilePath,
+        [string]$BasePath
+    )
+
+    if (-not $LegacyRoutesFilePath -or -not (Test-Path -LiteralPath $LegacyRoutesFilePath)) {
+        return 0
+    }
+
+    if ($RoutesFilePath -and [System.IO.Path]::GetFullPath($RoutesFilePath) -eq [System.IO.Path]::GetFullPath($LegacyRoutesFilePath)) {
+        return 0
+    }
+
+    $legacyRoutes = Get-KuerzelRoutes -Path $LegacyRoutesFilePath -BasePath $BasePath
+    $added = 0
+    foreach ($kuerzel in @($legacyRoutes.Keys | Sort-Object)) {
+        if ($Routes.ContainsKey($kuerzel)) {
+            continue
+        }
+
+        Register-Kuerzel -Routes $Routes -RoutesFilePath $RoutesFilePath -Kuerzel $kuerzel -SourcePath $legacyRoutes[$kuerzel] -BasePath $BasePath
+        $added++
+    }
+
+    if ($added -gt 0) {
+        Write-Log -Level Info -Message "$added Kürzel aus der bisherigen Kuerzel-Registry '$LegacyRoutesFilePath' übernommen."
+    }
+
+    return $added
 }
 
 function Copy-ReviewedFiles {
@@ -110,8 +153,9 @@ function Copy-ReviewedFiles {
             continue
         }
 
-        $reviewKey = $item.FullName.ToLowerInvariant()
-        if ($State.reviewedFiles.ContainsKey($reviewKey)) {
+        $reviewKey = (Get-DocFlowRelativePath -BasePath $AufgabenRoot -FullPath $item.FullName).ToLowerInvariant()
+        $legacyReviewKey = $item.FullName.ToLowerInvariant()
+        if ($State.reviewedFiles.ContainsKey($reviewKey) -or $State.reviewedFiles.ContainsKey($legacyReviewKey)) {
             continue
         }
 

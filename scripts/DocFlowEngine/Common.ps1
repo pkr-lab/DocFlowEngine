@@ -164,7 +164,7 @@ function ConvertTo-DocFlowHashtable {
     }
 }
 
-function Get-DocFlowRelativePath {
+function Test-DocFlowPathUnderBase {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string]$BasePath,
@@ -172,8 +172,28 @@ function Get-DocFlowRelativePath {
     )
 
     $normalizedBase = $BasePath.TrimEnd('\', '/')
-    if ($FullPath.StartsWith($normalizedBase, [System.StringComparison]::OrdinalIgnoreCase)) {
-        $relative = $FullPath.Substring($normalizedBase.Length).TrimStart('\', '/')
+    if ($FullPath.Equals($normalizedBase, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+
+    foreach ($separator in @('\', '/')) {
+        if ($FullPath.StartsWith("$normalizedBase$separator", [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
+function Get-DocFlowRelativePath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$BasePath,
+        [Parameter(Mandatory)] [string]$FullPath
+    )
+
+    if (Test-DocFlowPathUnderBase -BasePath $BasePath -FullPath $FullPath) {
+        $relative = $FullPath.Substring($BasePath.TrimEnd('\', '/').Length).TrimStart('\', '/')
     } else {
         $relative = $FullPath
     }
@@ -325,4 +345,87 @@ function Remove-DocFlowOrphanedHintFiles {
             }
         }
     }
+}
+
+function Read-DocFlowTextLines {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Path
+    )
+
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+    try {
+        $text = $strictUtf8.GetString($bytes)
+    } catch [System.ArgumentException] {
+        $text = [System.Text.Encoding]::GetEncoding(1252).GetString($bytes)
+    }
+
+    return @($text.Replace([string][char]0xFEFF, '') -split "\r?\n")
+}
+
+function Resolve-DocFlowSingleDirectory {
+    [CmdletBinding()]
+    param(
+        [AllowNull()] [AllowEmptyString()] [string]$PathValue,
+        [string]$Purpose = 'Ordner'
+    )
+
+    if (-not $PathValue) {
+        return $null
+    }
+
+    $candidates = @(Resolve-SourcePaths -PathValue $PathValue | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+    if ($candidates.Count -ne 1) {
+        Write-Log -Level Warning -Message "$Purpose '$PathValue' ist nicht eindeutig auffindbar ($($candidates.Count) Treffer)."
+        return $null
+    }
+
+    return $candidates[0]
+}
+
+function ConvertTo-DocFlowStoredPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$FullPath,
+        [string]$BasePath
+    )
+
+    if (-not $BasePath) {
+        return $FullPath
+    }
+
+    if (-not (Test-DocFlowPathUnderBase -BasePath $BasePath -FullPath $FullPath)) {
+        Write-Log -Level Warning -Message "Pfad '$FullPath' liegt nicht unter '$BasePath' und wird absolut gespeichert."
+        return $FullPath
+    }
+
+    return Get-DocFlowRelativePath -BasePath $BasePath -FullPath $FullPath
+}
+
+function ConvertFrom-DocFlowStoredPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$StoredPath,
+        [string]$BasePath
+    )
+
+    $expanded = [Environment]::ExpandEnvironmentVariables($StoredPath)
+    if (-not $BasePath) {
+        return $expanded
+    }
+
+    $isAbsolute = [System.IO.Path]::IsPathRooted($expanded) -or $expanded -match '^[A-Za-z]:[\\/]' -or $expanded -match '^%[^%]+%'
+    if (-not $isAbsolute) {
+        return [System.IO.Path]::GetFullPath((Join-Path $BasePath $expanded))
+    }
+
+    $anchor = [regex]::Escape((Split-Path -Path $BasePath.TrimEnd('\', '/') -Leaf))
+    $match = [regex]::Match($expanded, "[\\/]$anchor[\\/](?<rest>.+)$", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($match.Success) {
+        $rest = $match.Groups['rest'].Value.Replace('\', [System.IO.Path]::DirectorySeparatorChar).Replace('/', [System.IO.Path]::DirectorySeparatorChar)
+        return [System.IO.Path]::GetFullPath((Join-Path $BasePath $rest))
+    }
+
+    return $expanded
 }
