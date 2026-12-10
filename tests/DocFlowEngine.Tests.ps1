@@ -1559,8 +1559,436 @@ Describe 'Rename-Hilfsfunktionen' {
             @($warnings).Count | Should -Be 2
         }
 
+        It 'benennt mit relativen Protokollpfaden auf einem anderen Rechner zurück' {
+            $base = Join-Path $script:undoDir 'IT-Ausbildung - Jahrgangsordner'
+            New-Item -ItemType Directory -Path (Join-Path $base 'FI23/Max') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $base 'FI23/Max/neu.pdf') -Value 'x'
+            Set-Content -LiteralPath (Join-Path $base 'FI23/Max/neu2.pdf') -Value 'x'
+            @(
+                [PSCustomObject]@{ AlterPfad = (Join-Path 'FI23/Max' 'alt.pdf'); NeuerPfad = (Join-Path 'FI23/Max' 'neu.pdf'); Ausgefuehrt = 'ja' }
+                [PSCustomObject]@{ AlterPfad = 'C:\Users\p0747181\OneDrive - D\IT-Ausbildung - Jahrgangsordner\FI23\Max\alt2.pdf'; NeuerPfad = 'C:\Users\p0747181\OneDrive - D\IT-Ausbildung - Jahrgangsordner\FI23\Max\neu2.pdf'; Ausgefuehrt = 'ja' }
+            ) | Export-Csv -LiteralPath $script:undoReport -Delimiter ';' -NoTypeInformation
+
+            $result = Undo-DocFlowRename -ReportPath $script:undoReport -BasePath $base
+
+            $result.Restored | Should -Be 2
+            Test-Path -LiteralPath (Join-Path $base 'FI23/Max/alt.pdf') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $base 'FI23/Max/alt2.pdf') | Should -BeTrue
+        }
+
+        It 'schreibt Protokollpfade relativ zum Jahrgangsordner und außerhalb absolut' {
+            $base = Join-Path $TestDrive 'Jahrgang'
+            ConvertTo-DocFlowReportPath -FullPath (Join-Path $base 'FI23/Max/a.pdf') -BasePath $base | Should -Be (Join-Path (Join-Path 'FI23' 'Max') 'a.pdf')
+            ConvertTo-DocFlowReportPath -FullPath (Join-Path $TestDrive 'Jahrgang2/a.pdf') -BasePath $base | Should -Be (Join-Path $TestDrive 'Jahrgang2/a.pdf')
+            ConvertTo-DocFlowReportPath -FullPath (Join-Path $base 'a.pdf') | Should -Be (Join-Path $base 'a.pdf')
+        }
+
         It 'wirft einen Fehler, wenn die Undo-Datei fehlt' {
             { Undo-DocFlowRename -ReportPath (Join-Path $script:undoDir 'fehlt.csv') } | Should -Throw '*nicht gefunden*'
         }
+    }
+}
+
+Describe 'Kürzel-Pfade relativ zum Jahrgangsordner' {
+    BeforeAll {
+        $script:sep = [System.IO.Path]::DirectorySeparatorChar
+        $script:jahrgang = Join-Path $TestDrive 'IT-Ausbildung - Jahrgangsordner'
+        New-Item -ItemType Directory -Path $script:jahrgang -Force | Out-Null
+        $script:maxFolder = Join-Path $script:jahrgang 'FI23/Austauschordner/Max Müller'
+        $script:maxFolderFull = [System.IO.Path]::GetFullPath($script:maxFolder)
+    }
+
+    Context 'Test-DocFlowPathUnderBase / Get-DocFlowRelativePath' {
+        It 'erkennt einen Geschwisterordner mit gleichem Namensanfang nicht als Unterordner' {
+            $base = Join-Path $TestDrive 'Jahrgang'
+            $sibling = Join-Path $TestDrive 'Jahrgang2/datei.pdf'
+            Test-DocFlowPathUnderBase -BasePath $base -FullPath $sibling | Should -BeFalse
+            Get-DocFlowRelativePath -BasePath $base -FullPath $sibling | Should -Not -Be (Join-Path '2' 'datei.pdf')
+        }
+
+        It 'erkennt echte Unterordner mit beiden Trennzeichen' {
+            Test-DocFlowPathUnderBase -BasePath 'C:\Basis' -FullPath 'C:\Basis\a\b.pdf' | Should -BeTrue
+            Test-DocFlowPathUnderBase -BasePath 'C:/Basis/' -FullPath 'C:/basis/a' | Should -BeTrue
+        }
+    }
+
+    Context 'Read-DocFlowTextLines' {
+        It 'liest eine ANSI-Datei (Windows PowerShell 5.1) mit Umlauten korrekt' {
+            $path = Join-Path $TestDrive "ansi-$(New-Guid).txt"
+            [System.IO.File]::WriteAllBytes($path, [System.Text.Encoding]::GetEncoding(1252).GetBytes("pke=FI23\Max Müller`r`nems=Jürgen Weiß"))
+            $lines = Read-DocFlowTextLines -Path $path
+            $lines[0] | Should -Be 'pke=FI23\Max Müller'
+            $lines[1] | Should -Be 'ems=Jürgen Weiß'
+        }
+
+        It 'liest UTF-8 mit BOM und entfernt das BOM' {
+            $path = Join-Path $TestDrive "utf8bom-$(New-Guid).txt"
+            [System.IO.File]::WriteAllText($path, "pke=Max Müller`n", (New-Object System.Text.UTF8Encoding($true)))
+            (Read-DocFlowTextLines -Path $path)[0] | Should -BeExactly 'pke=Max Müller'
+        }
+    }
+
+    Context 'ConvertTo-DocFlowStoredPath / ConvertFrom-DocFlowStoredPath' {
+        It 'speichert relativ und liest wieder absolut' {
+            $stored = ConvertTo-DocFlowStoredPath -FullPath $script:maxFolder -BasePath $script:jahrgang
+            $stored | Should -Be "FI23$($script:sep)Austauschordner$($script:sep)Max Müller"
+            ConvertFrom-DocFlowStoredPath -StoredPath $stored -BasePath $script:jahrgang | Should -Be $script:maxFolderFull
+        }
+
+        It 'biegt einen absoluten Windows-Pfad eines anderen Benutzers auf den eigenen Jahrgangsordner um' {
+            $stored = 'C:\Users\p0747181\OneDrive - D\IT-Ausbildung - Jahrgangsordner\FI23\Austauschordner\Max Müller'
+            ConvertFrom-DocFlowStoredPath -StoredPath $stored -BasePath $script:jahrgang | Should -Be $script:maxFolderFull
+        }
+
+        It 'biegt einen %USERPROFILE%-Eintrag aus dem Übergangs-Fix um' {
+            $stored = '%USERPROFILE%\OneDrive - D\IT-Ausbildung - Jahrgangsordner\FI23\Austauschordner\Max Müller'
+            ConvertFrom-DocFlowStoredPath -StoredPath $stored -BasePath $script:jahrgang | Should -Be $script:maxFolderFull
+        }
+
+        It 'lässt Pfade außerhalb des Jahrgangsordners unverändert' {
+            ConvertFrom-DocFlowStoredPath -StoredPath 'D:\ganz\woanders' -BasePath $script:jahrgang | Should -Be 'D:\ganz\woanders'
+            ConvertTo-DocFlowStoredPath -FullPath 'D:\ganz\woanders' -BasePath $script:jahrgang | Should -Be 'D:\ganz\woanders'
+        }
+
+        It 'ändert ohne Basisordner nichts' {
+            ConvertTo-DocFlowStoredPath -FullPath $script:maxFolder | Should -Be $script:maxFolder
+            ConvertFrom-DocFlowStoredPath -StoredPath $script:maxFolder | Should -Be $script:maxFolder
+        }
+    }
+
+    Context 'Register-Kuerzel / Get-KuerzelRoutes mit BasePath' {
+        It 'schreibt relativ in die Datei und hält im Speicher den absoluten Pfad' {
+            $routesFile = Join-Path $TestDrive "routes-v2-$(New-Guid).txt"
+            $routes = @{}
+            Register-Kuerzel -Routes $routes -RoutesFilePath $routesFile -Kuerzel 'PKE' -SourcePath $script:maxFolder -BasePath $script:jahrgang
+
+            $routes['pke'] | Should -Be $script:maxFolder
+            Read-DocFlowTextLines -Path $routesFile | Should -Contain "pke=FI23$($script:sep)Austauschordner$($script:sep)Max Müller"
+            (Get-KuerzelRoutes -Path $routesFile -BasePath $script:jahrgang)['pke'] | Should -Be $script:maxFolderFull
+        }
+    }
+
+    Context 'Merge-DocFlowLegacyKuerzelRoutes' {
+        BeforeEach {
+            $script:legacyFile = Join-Path $TestDrive "legacy-$(New-Guid).txt"
+            $script:v2File = Join-Path $TestDrive "v2-$(New-Guid).txt"
+            Set-Content -Path $script:legacyFile -Encoding UTF8 -Value @(
+                '# Kommentar'
+                ''
+                'pke=C:\Users\p0747181\OneDrive - D\IT-Ausbildung - Jahrgangsordner\FI23\Austauschordner\Max Müller'
+                'ems=%USERPROFILE%\OneDrive - D\IT-Ausbildung - Jahrgangsordner\FI23\Austauschordner\Erna Schmidt'
+                'xyz=D:\ganz\woanders'
+            )
+        }
+
+        It 'übernimmt alte Einträge relativ in die neue Datei und lässt die alte unverändert' {
+            $before = (Get-FileHash -LiteralPath $script:legacyFile).Hash
+            $routes = @{}
+
+            $added = Merge-DocFlowLegacyKuerzelRoutes -Routes $routes -RoutesFilePath $script:v2File -LegacyRoutesFilePath $script:legacyFile -BasePath $script:jahrgang
+
+            $added | Should -Be 3
+            $lines = Read-DocFlowTextLines -Path $script:v2File
+            $lines | Should -Contain "pke=FI23$($script:sep)Austauschordner$($script:sep)Max Müller"
+            $lines | Should -Contain "ems=FI23$($script:sep)Austauschordner$($script:sep)Erna Schmidt"
+            $lines | Should -Contain 'xyz=D:\ganz\woanders'
+            $routes['pke'] | Should -Be $script:maxFolderFull
+            (Get-FileHash -LiteralPath $script:legacyFile).Hash | Should -Be $before
+        }
+
+        It 'übernimmt beim zweiten Lauf nichts doppelt und überschreibt keine neuen Einträge' {
+            $routes = @{}
+            Register-Kuerzel -Routes $routes -RoutesFilePath $script:v2File -Kuerzel 'pke' -SourcePath (Join-Path $script:jahrgang 'FI24/Neu') -BasePath $script:jahrgang
+            [void](Merge-DocFlowLegacyKuerzelRoutes -Routes $routes -RoutesFilePath $script:v2File -LegacyRoutesFilePath $script:legacyFile -BasePath $script:jahrgang)
+
+            $routesAgain = Get-KuerzelRoutes -Path $script:v2File -BasePath $script:jahrgang
+            Merge-DocFlowLegacyKuerzelRoutes -Routes $routesAgain -RoutesFilePath $script:v2File -LegacyRoutesFilePath $script:legacyFile -BasePath $script:jahrgang | Should -Be 0
+            @(Read-DocFlowTextLines -Path $script:v2File | Where-Object { $_ -like 'pke=*' }).Count | Should -Be 1
+            $routesAgain['pke'] | Should -Be ([System.IO.Path]::GetFullPath((Join-Path $script:jahrgang 'FI24/Neu')))
+        }
+
+        It 'liest ohne Zieldatei nur in den Speicher (Rename-ExistingAufgaben)' {
+            $routes = @{}
+            Merge-DocFlowLegacyKuerzelRoutes -Routes $routes -LegacyRoutesFilePath $script:legacyFile -BasePath $script:jahrgang | Should -Be 3
+            $routes['ems'] | Should -Be ([System.IO.Path]::GetFullPath((Join-Path $script:jahrgang 'FI23/Austauschordner/Erna Schmidt')))
+        }
+    }
+
+    Context 'Resolve-DocFlowSingleDirectory' {
+        It 'liefert den Ordner bei genau einem Treffer und $null bei keinem oder mehreren' {
+            $root = Join-Path $TestDrive "single-$(New-Guid)"
+            New-Item -ItemType Directory -Path (Join-Path $root 'p01/Jahrgang'), (Join-Path $root 'p02/Jahrgang') -Force | Out-Null
+
+            Resolve-DocFlowSingleDirectory -PathValue (Join-Path $root 'p01/Jahrg*') | Should -Be (Join-Path $root 'p01/Jahrgang')
+            Resolve-DocFlowSingleDirectory -PathValue (Join-Path $root 'p0*/Jahrgang') | Should -BeNullOrEmpty
+            Resolve-DocFlowSingleDirectory -PathValue (Join-Path $root 'fehlt*/Jahrgang') | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'Copy-ReviewedFiles Zustandsschlüssel' {
+        BeforeEach {
+            $script:auf = Join-Path $TestDrive "auf-key-$(New-Guid)"
+            $script:student = Join-Path $TestDrive "student-key-$(New-Guid)"
+            New-Item -ItemType Directory -Path (Join-Path $script:auf 'Java/Arrays'), $script:student -Force | Out-Null
+            $script:reviewed = Join-Path $script:auf 'Java/Arrays/20260101_pke_Java_Arrays_a1_k-ok.pdf'
+            Set-Content -LiteralPath $script:reviewed -Value 'x'
+            $script:keyRules = @(@{ name = 'Initials-Praefix-Suffix-Aufgabe'; match = '^(?<initials>[A-Za-z]+)(?<versiontag>_v[0-9]+)?_(?<praefix>[A-Za-z]+)_(?<suffix>[A-Za-z0-9]+)_(?<aufgabennummer>[A-Za-z0-9]+)$'; rename = '{date}_{initials}{versiontag}_{praefix}_{suffix}_{aufgabennummer}' })
+            $script:keyMarker = @{ enabled = $true; pattern = '_k-[A-Za-z0-9]+$'; korrigiertFolderName = 'Korrigiert' }
+        }
+
+        It 'speichert den Schlüssel relativ zum Aufgabenordner' {
+            $state = @{ processed = @{}; reviewedFiles = @{} }
+            Copy-ReviewedFiles -AufgabenRoot $script:auf -ReviewMarker $script:keyMarker -KuerzelRoutes @{ pke = $script:student } -State $state -Rules $script:keyRules -RetryDelaySeconds 0
+
+            $state.reviewedFiles.Keys | Should -Contain (Join-Path 'java/arrays' '20260101_pke_java_arrays_a1_k-ok.pdf').ToLowerInvariant()
+            Test-Path -LiteralPath (Join-Path $script:student 'Korrigiert/20260101_pke_Java_Arrays_a1_k-ok.pdf') | Should -BeTrue
+        }
+
+        It 'kopiert nicht erneut, wenn der alte absolute Schlüssel bereits vorhanden ist' {
+            $state = @{ processed = @{}; reviewedFiles = @{ $script:reviewed.ToLowerInvariant() = @{ processedAt = (Get-Date).ToString('o') } } }
+            Copy-ReviewedFiles -AufgabenRoot $script:auf -ReviewMarker $script:keyMarker -KuerzelRoutes @{ pke = $script:student } -State $state -Rules $script:keyRules -RetryDelaySeconds 0
+
+            Test-Path -LiteralPath (Join-Path $script:student 'Korrigiert') | Should -BeFalse
+        }
+    }
+
+    Context 'Import-DocFlowConfig' {
+        It 'expandiert Basisordner, alte Kürzel-Datei und Auto-Update-Quelle' {
+            $configPath = Join-Path $TestDrive "kuerzel-config-$(New-Guid).psd1"
+            @'
+@{
+    paths = @{
+        jahrgang = 'C:/Jahrgang'
+        shared   = '{jahrgang}/Shared'
+    }
+    sources = @(@{ path = "{jahrgang}/Quelle/"; recursive = $false; includePatterns = @("*.pdf"); excludePatterns = @() })
+    aufgabenRoot = '{jahrgang}/Aufgaben'
+    namingConventions = @(@{ name = "Default"; match = "^(?<name>.+)$"; rename = "{timestamp}_{name}" })
+    reviewMarker = @{ enabled = $true; kuerzelRoutesFile = '{shared}/kuerzel-routes-v2.txt'; legacyKuerzelRoutesFile = '{shared}/kuerzel-routes.txt'; kuerzelRoutesBase = '{jahrgang}' }
+    autoUpdate = @{ source = '{jahrgang}/FI25/Peter_Kretzer/DocFlowEngine' }
+}
+'@ | Set-Content -Path $configPath
+
+            $config = Import-DocFlowConfig -Path $configPath
+
+            $config.reviewMarker.kuerzelRoutesFile | Should -Be 'C:/Jahrgang/Shared/kuerzel-routes-v2.txt'
+            $config.reviewMarker.legacyKuerzelRoutesFile | Should -Be 'C:/Jahrgang/Shared/kuerzel-routes.txt'
+            $config.reviewMarker.kuerzelRoutesBase | Should -Be 'C:/Jahrgang'
+            $config.autoUpdate.source | Should -Be 'C:/Jahrgang/FI25/Peter_Kretzer/DocFlowEngine'
+        }
+    }
+}
+
+Describe 'Auto-Update aus dem Quellordner' {
+    BeforeEach {
+        $script:updRoot = Join-Path $TestDrive "upd-$(New-Guid)"
+        $script:updSource = Join-Path $script:updRoot 'quelle'
+        $script:updInstall = Join-Path $script:updRoot 'installation'
+        foreach ($root in @($script:updSource, $script:updInstall)) {
+            New-Item -ItemType Directory -Path (Join-Path $root 'scripts/DocFlowEngine'), (Join-Path $root 'config') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $root 'scripts/DocFlowEngine/Teil.ps1') -Value 'alt'
+            Set-Content -LiteralPath (Join-Path $root 'config/docflow-config.psd1') -Value '@{}'
+        }
+        Set-Content -LiteralPath (Join-Path $script:updSource 'scripts/DocFlowEngine/Teil.ps1') -Value 'neu'
+        Set-Content -LiteralPath (Join-Path $script:updSource 'scripts/DocFlowEngine/NeuesTeil.ps1') -Value 'neu'
+        Set-Content -LiteralPath (Join-Path $script:updSource 'README.md') -Value 'nicht kopieren'
+    }
+
+    AfterEach {
+        InModuleScope DocFlowEngine { $Script:DryRun = $false }
+    }
+
+    It 'schreibt ein Manifest nur für scripts und config' {
+        $manifestPath = New-DocFlowUpdateManifest -Root $script:updSource
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+
+        @($manifest.files).Count | Should -Be 3
+        @($manifest.files.path) | Should -Contain 'scripts/DocFlowEngine/Teil.ps1'
+        @($manifest.files.path) | Should -Not -Contain 'README.md'
+    }
+
+    It 'kopiert geänderte und neue Dateien und meldet das Update' {
+        [void](New-DocFlowUpdateManifest -Root $script:updSource)
+
+        $result = Update-DocFlowInstallation -SourcePath $script:updSource -InstallRoot $script:updInstall
+
+        $result.Updated | Should -BeTrue
+        $result.Changed | Should -Be 2
+        Get-Content -LiteralPath (Join-Path $script:updInstall 'scripts/DocFlowEngine/Teil.ps1') | Should -Be 'neu'
+        Test-Path -LiteralPath (Join-Path $script:updInstall 'scripts/DocFlowEngine/NeuesTeil.ps1') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $script:updInstall 'README.md') | Should -BeFalse
+        (Update-DocFlowInstallation -SourcePath $script:updSource -InstallRoot $script:updInstall).Updated | Should -BeFalse
+    }
+
+    It 'überschreibt lokale Änderungen mit dem Stand der Quelle' {
+        [void](New-DocFlowUpdateManifest -Root $script:updSource)
+        Set-Content -LiteralPath (Join-Path $script:updInstall 'config/docflow-config.psd1') -Value '@{ lokal = 1 }'
+
+        [void](Update-DocFlowInstallation -SourcePath $script:updSource -InstallRoot $script:updInstall)
+
+        Get-Content -LiteralPath (Join-Path $script:updInstall 'config/docflow-config.psd1') | Should -Be '@{}'
+    }
+
+    It 'überspringt das Update, wenn eine Datei nicht zum Manifest passt (halb synchronisiert)' {
+        [void](New-DocFlowUpdateManifest -Root $script:updSource)
+        Set-Content -LiteralPath (Join-Path $script:updSource 'scripts/DocFlowEngine/NeuesTeil.ps1') -Value 'noch nicht fertig'
+
+        (Update-DocFlowInstallation -SourcePath $script:updSource -InstallRoot $script:updInstall).Updated | Should -BeFalse
+        Get-Content -LiteralPath (Join-Path $script:updInstall 'scripts/DocFlowEngine/Teil.ps1') | Should -Be 'alt'
+    }
+
+    It 'überspringt das Update, wenn eine Datei aus dem Manifest in der Quelle fehlt' {
+        [void](New-DocFlowUpdateManifest -Root $script:updSource)
+        Remove-Item -LiteralPath (Join-Path $script:updSource 'scripts/DocFlowEngine/NeuesTeil.ps1')
+
+        (Update-DocFlowInstallation -SourcePath $script:updSource -InstallRoot $script:updInstall).Updated | Should -BeFalse
+        Get-Content -LiteralPath (Join-Path $script:updInstall 'scripts/DocFlowEngine/Teil.ps1') | Should -Be 'alt'
+    }
+
+    It 'überspringt das Update ohne Manifest' {
+        (Update-DocFlowInstallation -SourcePath $script:updSource -InstallRoot $script:updInstall).Updated | Should -BeFalse
+        Get-Content -LiteralPath (Join-Path $script:updInstall 'scripts/DocFlowEngine/Teil.ps1') | Should -Be 'alt'
+    }
+
+    It 'aktualisiert sich nicht selbst, wenn Quelle und Installation derselbe Ordner sind' {
+        [void](New-DocFlowUpdateManifest -Root $script:updSource)
+        (Update-DocFlowInstallation -SourcePath $script:updSource -InstallRoot $script:updSource).Updated | Should -BeFalse
+    }
+
+    It 'ändert im DryRun nichts' {
+        [void](New-DocFlowUpdateManifest -Root $script:updSource)
+        InModuleScope DocFlowEngine { $Script:DryRun = $true }
+
+        (Update-DocFlowInstallation -SourcePath $script:updSource -InstallRoot $script:updInstall).Updated | Should -BeFalse
+        Get-Content -LiteralPath (Join-Path $script:updInstall 'scripts/DocFlowEngine/Teil.ps1') | Should -Be 'alt'
+    }
+
+    It 'lehnt Manifest-Pfade außerhalb von scripts und config ab' {
+        $manifestPath = Join-Path $script:updSource 'update-manifest.json'
+        Set-Content -LiteralPath (Join-Path $script:updRoot 'boese.ps1') -Value 'x'
+        @{ createdAt = 'x'; files = @(@{ path = '../boese.ps1'; sha256 = (Get-FileHash -LiteralPath (Join-Path $script:updRoot 'boese.ps1')).Hash }) } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath
+
+        $before = @(Get-ChildItem -LiteralPath $script:updRoot -Recurse -File).Count
+
+        (Update-DocFlowInstallation -SourcePath $script:updSource -InstallRoot (Join-Path $script:updInstall 'scripts')).Updated | Should -BeFalse
+        @(Get-ChildItem -LiteralPath $script:updRoot -Recurse -File).Count | Should -Be $before
+        Get-Content -LiteralPath (Join-Path $script:updInstall 'scripts/DocFlowEngine/Teil.ps1') | Should -Be 'alt'
+    }
+
+    It 'prüft Manifest-Pfade' -ForEach @(
+        @{ Path = 'scripts/DocFlowEngine.ps1'; Expected = $true }
+        @{ Path = 'config/docflow-config.psd1'; Expected = $true }
+        @{ Path = 'README.md'; Expected = $false }
+        @{ Path = 'scripts/../../x.ps1'; Expected = $false }
+        @{ Path = '/scripts/x.ps1'; Expected = $false }
+        @{ Path = 'C:/scripts/x.ps1'; Expected = $false }
+        @{ Path = ''; Expected = $false }
+    ) {
+        Test-DocFlowUpdateEntryPath -Path $Path | Should -Be $Expected
+    }
+}
+
+Describe 'Lock-DocFlowRun mit Überprüfung' {
+    It 'bricht ab, wenn eine andere Instanz die Lock-Datei während der Wartezeit überschreibt' {
+        $lockPath = Join-Path $TestDrive "lockv-$(New-Guid)/.docflow-lock"
+        $job = Start-Job -ScriptBlock {
+            param($path)
+            $deadline = (Get-Date).AddSeconds(30)
+            while (-not (Test-Path -LiteralPath $path) -and (Get-Date) -lt $deadline) {
+                Start-Sleep -Milliseconds 100
+            }
+            Set-Content -LiteralPath $path -Value 'ANDERER|1|x|y' -Encoding UTF8
+        } -ArgumentList $lockPath
+
+        $acquired = Lock-DocFlowRun -LockPath $lockPath -TimeoutMinutes 15 -VerifySeconds 8
+        $job | Wait-Job -Timeout 30 | Remove-Job -Force
+
+        $acquired | Should -BeFalse
+        (Get-Content -LiteralPath $lockPath -Raw).Trim() | Should -Be 'ANDERER|1|x|y'
+    }
+
+    It 'behält die Sperre, wenn die Lock-Datei nach der Wartezeit unverändert ist' {
+        $lockPath = Join-Path $TestDrive "lockv2-$(New-Guid)/.docflow-lock"
+
+        Lock-DocFlowRun -LockPath $lockPath -TimeoutMinutes 15 -VerifySeconds 1 | Should -BeTrue
+        Unlock-DocFlowRun -LockPath $lockPath
+        Test-Path -LiteralPath $lockPath | Should -BeFalse
+    }
+
+    It 'verweigert den Lauf bei einer frischen OneDrive-Konfliktkopie der Lock-Datei' {
+        $lockDir = Join-Path $TestDrive "lockc-$(New-Guid)"
+        New-Item -ItemType Directory -Path $lockDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $lockDir '.docflow-lock-PC-PIA') -Value 'PC-PIA|1|x|y'
+
+        Lock-DocFlowRun -LockPath (Join-Path $lockDir '.docflow-lock') -TimeoutMinutes 15 | Should -BeFalse
+    }
+
+    It 'räumt abgelaufene Konfliktkopien weg und sperrt dann' {
+        $lockDir = Join-Path $TestDrive "lockc2-$(New-Guid)"
+        New-Item -ItemType Directory -Path $lockDir -Force | Out-Null
+        $stale = Join-Path $lockDir '.docflow-lock-PC-PIA'
+        Set-Content -LiteralPath $stale -Value 'PC-PIA|1|x|y'
+        (Get-Item -LiteralPath $stale -Force).LastWriteTime = (Get-Date).AddHours(-1)
+
+        Lock-DocFlowRun -LockPath (Join-Path $lockDir '.docflow-lock') -TimeoutMinutes 15 | Should -BeTrue
+        Test-Path -LiteralPath $stale | Should -BeFalse
+    }
+
+    It 'entfernt beim Entsperren keine Lock-Datei, die inzwischen einer anderen Instanz gehört' {
+        $lockPath = Join-Path $TestDrive "lockf-$(New-Guid)/.docflow-lock"
+        Lock-DocFlowRun -LockPath $lockPath -TimeoutMinutes 15 | Out-Null
+        Set-Content -LiteralPath $lockPath -Value 'ANDERER|1|x|y' -Encoding UTF8
+
+        Unlock-DocFlowRun -LockPath $lockPath
+
+        Test-Path -LiteralPath $lockPath | Should -BeTrue
+    }
+
+    It 'setzt lockVerifySeconds ohne Angabe auf 0' {
+        $configPath = Join-Path $TestDrive "lockverify-$(New-Guid).psd1"
+        @'
+@{
+    sources = @(@{ path = "./Quelle"; recursive = $false; includePatterns = @("*.pdf"); excludePatterns = @() })
+    aufgabenRoot = './Aufgaben'
+    namingConventions = @(@{ name = "Default"; match = "^(?<name>.+)$"; rename = "{timestamp}_{name}" })
+}
+'@ | Set-Content -Path $configPath
+
+        (Import-DocFlowConfig -Path $configPath).lockVerifySeconds | Should -Be 0
+    }
+}
+
+Describe 'Merge-DocFlowStateFromDisk' {
+    BeforeEach {
+        $script:mergeStatePath = Join-Path $TestDrive "merge-$(New-Guid)/state.json"
+        New-Item -ItemType Directory -Path (Split-Path $script:mergeStatePath -Parent) -Force | Out-Null
+    }
+
+    It 'übernimmt Einträge, die eine andere Instanz inzwischen gespeichert hat' {
+        $mine = @{ processed = @{ 'a' = @{ processedAt = '2026-12-10T10:00:00' } }; reviewedFiles = @{} }
+        $other = @{ processed = @{ 'b' = @{ processedAt = '2026-12-10T10:05:00' } }; reviewedFiles = @{ 'r' = @{ processedAt = '2026-12-10T10:05:00' } } }
+        Save-State -StatePath $script:mergeStatePath -State $other
+
+        Merge-DocFlowStateFromDisk -State $mine -StatePath $script:mergeStatePath | Should -Be 2
+        Save-State -StatePath $script:mergeStatePath -State $mine
+
+        $reloaded = Import-DocFlowState -StatePath $script:mergeStatePath
+        @($reloaded.processed.Keys | Sort-Object) -join ',' | Should -Be 'a,b'
+        $reloaded.reviewedFiles.ContainsKey('r') | Should -BeTrue
+    }
+
+    It 'nimmt bei gleichem Schlüssel den neueren Eintrag' {
+        $mine = @{ processed = @{ 'neuer-hier' = @{ processedAt = '2026-12-10T12:00:00'; von = 'hier' }; 'neuer-dort' = @{ processedAt = '2026-12-10T09:00:00'; von = 'hier' } }; reviewedFiles = @{} }
+        $other = @{ processed = @{ 'neuer-hier' = @{ processedAt = '2026-12-10T08:00:00'; von = 'dort' }; 'neuer-dort' = @{ processedAt = '2026-12-10T11:00:00'; von = 'dort' } }; reviewedFiles = @{} }
+        Save-State -StatePath $script:mergeStatePath -State $other
+
+        Merge-DocFlowStateFromDisk -State $mine -StatePath $script:mergeStatePath | Should -Be 1
+
+        $mine.processed['neuer-hier'].von | Should -Be 'hier'
+        $mine.processed['neuer-dort'].von | Should -Be 'dort'
+    }
+
+    It 'tut nichts, wenn noch keine Zustandsdatei existiert' {
+        Merge-DocFlowStateFromDisk -State @{ processed = @{}; reviewedFiles = @{} } -StatePath $script:mergeStatePath | Should -Be 0
     }
 }

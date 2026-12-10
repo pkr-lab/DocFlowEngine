@@ -96,7 +96,15 @@ function Expand-DocFlowConfigPaths {
     }
 
     if ($Config.reviewMarker) {
-        $Config.reviewMarker.kuerzelRoutesFile = Expand-DocFlowPathValue -Value $Config.reviewMarker.kuerzelRoutesFile -PathVariables $variables -FieldName 'reviewMarker.kuerzelRoutesFile'
+        foreach ($key in @('kuerzelRoutesFile', 'legacyKuerzelRoutesFile', 'kuerzelRoutesBase')) {
+            if ($Config.reviewMarker.ContainsKey($key)) {
+                $Config.reviewMarker[$key] = Expand-DocFlowPathValue -Value $Config.reviewMarker[$key] -PathVariables $variables -FieldName "reviewMarker.$key"
+            }
+        }
+    }
+
+    if ($Config.autoUpdate -and $Config.autoUpdate.ContainsKey('source')) {
+        $Config.autoUpdate.source = Expand-DocFlowPathValue -Value $Config.autoUpdate.source -PathVariables $variables -FieldName 'autoUpdate.source'
     }
 }
 
@@ -172,6 +180,7 @@ function Import-DocFlowConfig {
         minFileAgeMinutes = 2
         projectRoutesSeedFile = './config/project-routes.txt'
         lockFile = $null
+        lockVerifySeconds = 0
     }
 
     if (-not $config.log) {

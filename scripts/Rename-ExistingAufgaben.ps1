@@ -30,8 +30,20 @@ function New-RenameResult {
     return [PSCustomObject]@{ Status = $Status; Ordner = $Item.DirectoryName; Alt = $Item.Name; Neu = $NewName; Hinweise = $Notes; AlterPfad = $Item.FullName; NeuerPfad = $NewPath; Ausgefuehrt = 'nein' }
 }
 
+function Get-RenameReportBase {
+    param([string]$ConfigPath)
+
+    try {
+        $baseConfig = Import-DocFlowConfig -Path $ConfigPath
+        return Resolve-DocFlowSingleDirectory -PathValue $baseConfig.reviewMarker.kuerzelRoutesBase -Purpose 'Basisordner für Protokollpfade (reviewMarker.kuerzelRoutesBase)'
+    } catch {
+        Write-Warning "Konfiguration '$ConfigPath' nicht lesbar, Protokollpfade werden absolut behandelt: $($_.Exception.Message)"
+        return $null
+    }
+}
+
 if ($Undo) {
-    $undoResult = Undo-DocFlowRename -ReportPath $Undo
+    $undoResult = Undo-DocFlowRename -ReportPath $Undo -BasePath (Get-RenameReportBase -ConfigPath $ConfigPath)
     Write-Host "$($undoResult.Restored) von $($undoResult.Total) Umbenennung(en) rückgängig gemacht."
     return
 }
@@ -48,8 +60,12 @@ if ($config.projectRoutesFile) {
 }
 
 $kuerzelByFolder = @{}
+$kuerzelRoutesBase = Resolve-DocFlowSingleDirectory -PathValue $config.reviewMarker.kuerzelRoutesBase -Purpose 'Basisordner für Kürzel-Pfade (reviewMarker.kuerzelRoutesBase)'
 if ($config.reviewMarker.kuerzelRoutesFile) {
-    $kuerzelRoutes = Get-KuerzelRoutes -Path (Resolve-PathOrAbsolute -PathValue $config.reviewMarker.kuerzelRoutesFile)
+    $kuerzelRoutes = Get-KuerzelRoutes -Path (Resolve-PathOrAbsolute -PathValue $config.reviewMarker.kuerzelRoutesFile) -BasePath $kuerzelRoutesBase
+    if ($config.reviewMarker.legacyKuerzelRoutesFile) {
+        [void](Merge-DocFlowLegacyKuerzelRoutes -Routes $kuerzelRoutes -LegacyRoutesFilePath (Resolve-PathOrAbsolute -PathValue $config.reviewMarker.legacyKuerzelRoutesFile) -BasePath $kuerzelRoutesBase)
+    }
     $kuerzelByFolder = ConvertTo-DocFlowKuerzelByFolder -KuerzelRoutes $kuerzelRoutes
 }
 
@@ -57,7 +73,7 @@ $lockPath = $null
 $lockAcquired = $true
 if ($config.lockFile -and $Apply) {
     $lockPath = Resolve-PathOrAbsolute -PathValue $config.lockFile
-    $lockAcquired = Lock-DocFlowRun -LockPath $lockPath -TimeoutMinutes $config.lockTimeoutMinutes
+    $lockAcquired = Lock-DocFlowRun -LockPath $lockPath -TimeoutMinutes $config.lockTimeoutMinutes -VerifySeconds $config.lockVerifySeconds
 }
 
 if (-not $lockAcquired) {
@@ -190,7 +206,7 @@ try {
             if ($MarkAsProcessed) {
                 foreach ($source in $config.sources) {
                     foreach ($resolvedSourcePath in (Resolve-SourcePaths -PathValue $source.path)) {
-                        if ($result.NeuerPfad.StartsWith($resolvedSourcePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        if (Test-DocFlowPathUnderBase -BasePath $resolvedSourcePath -FullPath $result.NeuerPfad) {
                             $relativePath = Get-DocFlowRelativePath -BasePath $resolvedSourcePath -FullPath $result.NeuerPfad
                             $sourceKey = ("$($source.path)|$relativePath").ToLowerInvariant()
                             $fingerprint = Get-DocFlowFileFingerprint -File (Get-Item -LiteralPath $result.NeuerPfad)
@@ -209,6 +225,7 @@ try {
         }
 
         if ($MarkAsProcessed) {
+            [void](Merge-DocFlowStateFromDisk -State $state -StatePath $statePath)
             Save-State -StatePath $statePath -State $state
         }
     }
@@ -216,7 +233,7 @@ try {
     if (-not $ReportPath) {
         $ReportPath = Join-Path (Get-Location) ("Umbenennung-{0}{1}.csv" -f (Get-Date).ToString('yyyyMMdd-HHmmss'), $(if ($Apply) { '' } else { '-Vorschau' }))
     }
-    $results | Select-Object Status, Ordner, Alt, Neu, Hinweise, AlterPfad, NeuerPfad, Ausgefuehrt | Export-Csv -LiteralPath $ReportPath -Delimiter ';' -Encoding UTF8 -NoTypeInformation
+    $results | Select-Object Status, @{ Name = 'Ordner'; Expression = { ConvertTo-DocFlowReportPath -FullPath $_.Ordner -BasePath $kuerzelRoutesBase } }, Alt, Neu, Hinweise, @{ Name = 'AlterPfad'; Expression = { ConvertTo-DocFlowReportPath -FullPath $_.AlterPfad -BasePath $kuerzelRoutesBase } }, @{ Name = 'NeuerPfad'; Expression = { ConvertTo-DocFlowReportPath -FullPath $_.NeuerPfad -BasePath $kuerzelRoutesBase } }, Ausgefuehrt | Export-Csv -LiteralPath $ReportPath -Delimiter ';' -Encoding UTF8 -NoTypeInformation
 
     $results | Where-Object { $_.Status -ne 'bereits regelkonform' } | Format-Table -AutoSize -Wrap -Property Status, Alt, Neu, Hinweise | Out-String -Width 300 | Write-Host
 
