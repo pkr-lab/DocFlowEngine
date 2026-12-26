@@ -14,7 +14,7 @@ Pfade und Regeln stehen in `config/docflow-config.psd1`. Ohne `-DryRun` führt d
 
 ## Dokumentation
 
-[Überblick](https://github.com/pkr-lab/pkr-lab-docs/blob/main/DocFlowEngine/index.md) · [Installation](https://github.com/pkr-lab/pkr-lab-docs/blob/main/DocFlowEngine/installation.md) · [Konfiguration](https://github.com/pkr-lab/pkr-lab-docs/blob/main/DocFlowEngine/konfiguration.md) · [Nutzung](https://github.com/pkr-lab/pkr-lab-docs/blob/main/DocFlowEngine/nutzung.md) · [Releases](https://github.com/pkr-lab/pkr-lab-docs/blob/main/DocFlowEngine/releases.md)
+[Überblick](https://github.com/pkr-lab/docs/blob/main/DocFlowEngine/index.md) · [Installation](https://github.com/pkr-lab/docs/blob/main/DocFlowEngine/00000_Einrichtung/00001_Installation.md) · [Konfiguration](https://github.com/pkr-lab/docs/blob/main/DocFlowEngine/00000_Einrichtung/00002_Konfiguration.md) · [Nutzung](https://github.com/pkr-lab/docs/blob/main/DocFlowEngine/01000_Nutzung/01001_Nutzung.md) · [Releases](https://github.com/pkr-lab/docs/blob/main/DocFlowEngine/03000_Releases/03001_Releases.md)
 
 ## Lizenz
 
